@@ -1,0 +1,172 @@
+clear
+close(gcf)
+
+% 构造DCT矩阵
+n = 8;
+D = zeros(n, n);
+for k = 0:n-1
+    for i = 0:n-1
+        if k == 0
+            D(k+1, i+1) = 1 / sqrt(n);
+        else
+            D(k+1, i+1) = sqrt(2/n) * cos((2*i+1) * k * pi / (2*n));
+        end
+    end
+end
+
+% 处理水印
+M = imread('water.bmp');
+M = ceil(M) * 255.0;         
+I = M;
+dimI = size(I);
+rm = dimI(1); cm = dimI(2);   
+
+% 读取原始图像
+a0 = imread('lena.bmp');
+[r, c] = size(a0);
+block_size = n;
+
+% 对原始图像分块DCT
+cda0 = block_dct(a0, D, block_size, r, c);
+
+% 水印嵌入
+alpha = 10;
+k1 = randn(1,8);
+k2 = randn(1,8);
+cda1 = cda0;
+id = zeros(8, cm, rm);   % 存储每个块最小的8个系数索引
+
+for i = 1:rm
+    for j = 1:cm
+        if I(i,j) == 255
+            k = k1;
+        else
+            k = k2;
+        end
+
+        block = cda0((i-1)*8+1 : i*8, (j-1)*8+1 : j*8);
+        vec = block(:)';
+        [~, idx] = sort(vec);
+        id(:, j, i) = idx(1:8)';
+
+        for t = 1:8
+            pos = idx(t);
+            vec(pos) = vec(pos) + alpha * k(t);
+        end
+
+        block_new = reshape(vec, [8,8]);
+        cda1((i-1)*8+1 : i*8, (j-1)*8+1 : j*8) = block_new;
+    end
+end
+
+% 分块IDCT重建含水印图像
+a1 = block_idct(cda1, D, block_size, r, c);
+a_1 = uint8(a1);
+imshow(a_1);
+
+% PSNR
+original = double(a0);
+watermarked = double(a1);
+mse = mean((original(:) - watermarked(:)).^2);
+if mse == 0
+    psnr_val = Inf;
+else
+    psnr_val = 10 * log10(255^2 / mse);
+end
+fprintf('含水印图像的PSNR = %.2f dB\n', psnr_val);
+
+% SSIM 
+if exist('ssim', 'file') == 2
+    ssim_val = ssim(a0, a_1);
+else
+    ssim_val = ssim_custom(a0, a_1);
+end
+fprintf('含水印图像的SSIM = %.4f\n', ssim_val);
+
+% 提取水印
+M1 = a_1;                     
+dca1 = block_dct(M1, D, block_size, r, c);   
+
+mark1 = zeros(rm, cm);
+p = zeros(1,8);
+for i = 1:rm
+    for j = 1:cm
+        block = dca1((i-1)*8+1 : i*8, (j-1)*8+1 : j*8);
+        vec = block(:)';
+        idx = id(:, j, i);   
+        for t = 1:8
+            p(t) = vec(idx(t));
+        end
+
+        r1 = corrcoef(p, k1); r1 = r1(1,2);
+        r2 = corrcoef(p, k2); r2 = r2(1,2);
+        if r1 > r2
+            mark1(i,j) = 1;
+        else
+            mark1(i,j) = 0;
+        end
+    end
+end
+figure;
+imagesc(mark1);
+colormap(gray);
+axis image off;
+
+% NC
+M_bin = M / 255;  
+NC_val = sum(M_bin(:) .* mark1(:)) / ...
+         sqrt( sum(M_bin(:).^2) * sum(mark1(:).^2) );
+fprintf('NC = %.4f\n', NC_val);
+
+function dct_img = block_dct(img, D, block_size, r, c)
+    img = double(img);
+    dct_img = zeros(size(img));
+    for i = 1:block_size:r
+        for j = 1:block_size:c
+            row_end = min(i+block_size-1, r);
+            col_end = min(j+block_size-1, c);
+            current_block = img(i:row_end, j:col_end);
+            dct_block = D * current_block * D';
+            dct_img(i:row_end, j:col_end) = dct_block;
+        end
+    end
+end
+
+function idct_img = block_idct(dct_img, D, block_size, r, c)
+    idct_img = zeros(size(dct_img));
+    for i = 1:block_size:r
+        for j = 1:block_size:c
+            row_end = min(i+block_size-1, r);
+            col_end = min(j+block_size-1, c);
+            current_block = dct_img(i:row_end, j:col_end);
+            idct_block = D' * current_block * D;
+            idct_img(i:row_end, j:col_end) = idct_block;
+        end
+    end
+end
+
+function mssim = ssim_custom(img1, img2)
+    img1 = double(img1);
+    img2 = double(img2);
+    K = [0.01 0.03];
+    L = 255;
+    C1 = (K(1)*L)^2;
+    C2 = (K(2)*L)^2;
+    
+    window = fspecial('gaussian', 11, 1.5);
+    
+    mu1 = imfilter(img1, window, 'replicate');
+    mu2 = imfilter(img2, window, 'replicate');
+    mu1_sq = mu1.*mu1;
+    mu2_sq = mu2.*mu2;
+    mu1_mu2 = mu1.*mu2;
+    
+    sigma1_sq = imfilter(img1.*img1, window, 'replicate') - mu1_sq;
+    sigma2_sq = imfilter(img2.*img2, window, 'replicate') - mu2_sq;
+    sigma12 = imfilter(img1.*img2, window, 'replicate') - mu1_mu2;
+    
+    ssim_map = ((2*mu1_mu2 + C1).*(2*sigma12 + C2)) ./ ...
+               ((mu1_sq + mu2_sq + C1).*(sigma1_sq + sigma2_sq + C2));
+    
+    mssim = mean2(ssim_map);
+end
